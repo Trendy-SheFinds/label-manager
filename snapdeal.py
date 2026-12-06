@@ -34,7 +34,11 @@ def _render(page, rect, dpi):
 
 def _page_kind(page):
     t = ' '.join(page.get_text().upper().split())
-    label = all(x in t for x in ('DELIVERY ADDRESS', 'SUBORDER CODE', 'SHIPPED FROM', 'SNAPDEAL REFERENCE NO'))
+    # Snapdeal uses SUBORDER CODE on some templates and PRODUCT NAME on others.
+    # Keep the shared shipping-label anchors; do not classify by courier name.
+    label = (all(x in t for x in ('DELIVERY ADDRESS', 'SHIPPED FROM', 'SNAPDEAL REFERENCE NO'))
+             and any(x in t for x in ('SUBORDER CODE', 'PRODUCT NAME'))
+             and 'GSTIN' in t and 'QUANTITY' in t)
     invoice = 'TAX INVOICE' in t and not label
     return 'label' if label else 'invoice' if invoice else 'unknown'
 
