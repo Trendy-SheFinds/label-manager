@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 let mode='crop',busy=false;
-const notes={amazon:'Original label page unchanged. Extract SKU and Qty from its following invoice, add only bold 19 pt text above the routing boxes, and omit invoice pages. Keep each order’s label followed by its complete invoice.',flipkart:'Precisely crop the upper shipping label and remove the invoice below the cut line. Preserve the original label size, text and barcodes.',meesho:'Remove exterior white space. Keep original shipping label AND tax invoice.',snapdeal:'Remove invoice pages. Use the original shipping label and retain the existing Snapdeal processing layout.'};
+const notes={amazon:'Original label page unchanged. Extract SKU and Qty from its following invoice, add only bold 19 pt text Original label page unchanged. Automatically extract SKU and Qty from the invoice and add bold text anywhere in the available blank space without overlapping existing label details. Invoice pages are automatically removed., and omit invoice pages. Keep each order’s label followed by its complete invoice.',flipkart:'Precisely crop the upper shipping label and remove the invoice below the cut line. Preserve the original label size, text and barcodes.',meesho:'Remove exterior white space. Keep original shipping label AND tax invoice.',snapdeal:'Remove invoice pages. Use the original shipping label and retain the existing Snapdeal processing layout.'};
 function sync(){
   for(const opt of $('market').options)opt.disabled=mode==='awb'&&['amazon','flipkart'].includes(opt.value);
   if(mode==='awb'&&['amazon','flipkart'].includes($('market').value))$('market').value='meesho';
