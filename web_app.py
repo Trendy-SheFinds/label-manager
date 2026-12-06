@@ -2,6 +2,7 @@
 import os
 import secrets
 import logging
+from threading import Lock
 from pathlib import Path
 from fastapi import FastAPI, File, Form, UploadFile, Request
 from fastapi.responses import FileResponse, Response, JSONResponse
@@ -17,6 +18,11 @@ app = FastAPI(title='Label Manager', docs_url=None, redoc_url=None, openapi_url=
 app.mount('/static', StaticFiles(directory=ROOT/'static'), name='static')
 PASSWORD = os.getenv('APP_PASSWORD', '')
 USER = os.getenv('APP_USERNAME', 'seller')
+PDF_LOCK = Lock()
+
+def process_serial(*args):
+    with PDF_LOCK:
+        return process_marketplace(*args)
 
 @app.middleware('http')
 async def safeguards(request: Request, call_next):
@@ -60,7 +66,7 @@ async def process(file: UploadFile=File(...), mode: str=Form('awb'), size: str=F
         raw = await file.read(MAX_BYTES+1)
         if size not in ('4x6','a4','original'):
             raise SnapdealError('Select a valid output size.')
-        result = await run_in_threadpool(process_marketplace, raw, marketplace, mode, size, pages, crop_box, awb_override)
+        result = await run_in_threadpool(process_serial, raw, marketplace, mode, size, pages, crop_box, awb_override)
         return Response(result, media_type='application/pdf', headers={'Content-Disposition':f'attachment; filename="{MARKETS[marketplace]}_{mode}_labels.pdf"'})
     except SnapdealError as exc:
         return JSONResponse({'error':str(exc)},status_code=400)

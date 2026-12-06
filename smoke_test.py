@@ -1,65 +1,57 @@
-"""Run python smoke_test.py /path/to/original-snapdeal.pdf (optional sample).
-Generic fixtures are synthetic, not actual marketplace formats. pip install httpx first.
+"""Run against private original/approved sample PDFs; none are shipped in ZIP.
+python smoke_test.py /path/to/sample_folder
 """
-from io import BytesIO
 from pathlib import Path
-import sys
-import fitz
-from reportlab.pdfgen import canvas
-from reportlab.graphics.barcode import code128
-from fastapi.testclient import TestClient
-from web_app import app
-from snapdeal import _decode,_render
+import sys, fitz
+from PIL import Image,ImageChops
+import asyncio, httpx
+from marketplace import process_marketplace, amazon_items, SnapdealError
+from web_app import app, USER, PASSWORD
 
-def fixture(market,ambiguous=False,combined=False):
-    b=BytesIO(); c=canvas.Canvas(b,pagesize=(297.64,419.53))
-    c.setFont('Helvetica-Bold',13);c.drawString(15,397,market+' Shipping Label')
-    c.setFont('Helvetica',10);c.drawString(15,373,'Delivery Address: Synthetic test recipient')
-    c.drawString(15,350,('Courier code: ' if ambiguous else 'AWB: ')+'TEST123456789')
-    code128.Code128('TEST123456789',barWidth=.8,barHeight=28).drawOn(c,15,310)
-    c.drawString(15,295,'Order reference: ORDER1234567')
-    code128.Code128('ORDER1234567',barWidth=.7,barHeight=22).drawOn(c,15,267)
-    c.drawString(15,250,'SKU: TEST-SKU | Quantity: 1')
-    if combined: c.drawString(15,95,'TAX INVOICE');c.drawString(15,70,'Invoice number: TEST001')
-    c.showPage();c.drawString(15,390,'TAX INVOICE');c.drawString(15,370,'Invoice number: TEST001');c.showPage();c.save()
-    return b.getvalue()
-
-with TestClient(app) as client:
-    assert client.get('/health').json()=={'status':'ok'}
-    html=client.get('/').text
-    assert '<title>Label Manager</title>' in html
-    assert all(f'value="{m}"' in html for m in ('amazon','flipkart','meesho','snapdeal'))
-    def post(raw,market,mode='awb',**kwargs):
-        return client.post('/api/process',files={'file':('sample.pdf',raw,'application/pdf')},data={'marketplace':market,'mode':mode,'size':'4x6',**kwargs})
-    def verify(res,mode,awb,count=1):
-        assert res.status_code==200,res.text[:500]
-        with fitz.open(stream=res.content,filetype='pdf') as doc:
-            assert len(doc)==count
-            for p in doc:
-                assert (p.rect.width,p.rect.height)==(288,432)
-                assert 'TAX INVOICE' not in p.get_text()
-                if mode=='awb': assert _decode(_render(p,fitz.Rect(0,310,288,405),203))=={awb}
-    for market in ('amazon','flipkart','meesho'):
-        raw=fixture(market)
-        for mode in ('crop','awb'):
-            verify(post(raw,market,mode),mode,'TEST123456789')
-        assert post(fixture(market,ambiguous=True),market).status_code==400
-        verify(post(fixture(market,ambiguous=True),market,awb_override='TEST123456789'),'awb','TEST123456789')
-        assert post(raw,market,awb_override='WRONG1234567').status_code==400
-        assert post(fixture(market,combined=True),market).status_code==400
-        verify(post(fixture(market,combined=True),market,pages='1',crop_box='0,0,100,55'),'awb','TEST123456789')
-        with fitz.open(stream=raw,filetype='pdf') as src,fitz.open() as bulk:
-            bulk.insert_pdf(src);bulk.insert_pdf(src)
-            verify(post(bulk.tobytes(),market),'awb','TEST123456789',2)
-        print(market,'synthetic: crop, AWB, ambiguity, override, combined layout fallback and bulk PASS')
-    if len(sys.argv)>1:
-        raw=Path(sys.argv[1]).read_bytes()
-        for mode in ('crop','awb'):
-            res=post(raw,'snapdeal',mode)
-            verify(res,mode,'SF4581820451SDM')
-            with fitz.open(stream=res.content,filetype='pdf') as doc:
-                assert {'SF4581820451SDM','SLP5250031101'} <= _decode(_render(doc[0],fitz.Rect(0,0,288,300),300))
-            print('Snapdeal original sample',mode,'PASS')
-    assert post(b'bad','amazon').status_code==400
-    assert post(b'bad','unknown').status_code==400
-    print('Health, UI options, and invalid-input checks PASS')
+root=Path(sys.argv[1])
+samples={'amazon':'159699739906020792.pdf','flipkart':'invoice_labels_1796443611138.pdf','meesho':'Meesho Order.pdf','snapdeal':'S0d413_INVOICE_Dropship_1796099508242(1).pdf'}
+class Client:
+    def request(self, method, path, **kwargs):
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://test',auth=(USER,PASSWORD) if PASSWORD else None) as c:
+                return await c.request(method,path,**kwargs)
+        return asyncio.run(run())
+    def get(self,path,**kwargs): return self.request('GET',path,**kwargs)
+    def post(self,path,**kwargs): return self.request('POST',path,**kwargs)
+client=Client()
+assert client.get('/health').status_code==200
+assert 'Label Manager' in client.get('/').text
+assert client.get('/static/app.js').status_code==200
+results={}
+for m,name in samples.items():
+    raw=(root/name).read_bytes()
+    for mode in (('crop','awb') if m in ('meesho','snapdeal') else ('crop',)):
+        r=client.post('/api/process',data={'marketplace':m,'mode':mode,'size':'4x6'},files={'file':('sample.pdf',raw,'application/pdf')})
+        assert r.status_code==200,(m,mode,r.text[:500]); results[m,mode]=r.content
+        with fitz.open(stream=r.content,filetype='pdf') as d:
+            assert len(d)=={'amazon':1,'flipkart':2,'meesho':11,'snapdeal':1}[m]
+            if mode=='awb': assert all(p.rect.width==288 and p.rect.height==432 for p in d)
+            print(m,mode,len(d),'pages PASS')
+    if m in ('amazon','flipkart'):
+        r=client.post('/api/process',data={'marketplace':m,'mode':'awb'},files={'file':('sample.pdf',raw,'application/pdf')});assert r.status_code==400
+# Compare rendered results to the user's approved layouts, if they are in the private sample directory.
+refs={('amazon','crop'):'Amazon_Label_Bold_SKU_Qty.pdf',('flipkart','crop'):'Flipkart_Labels_Only.pdf',('meesho','awb'):'Meesho_11_Labels_With_Invoice_Medium_AWB_4x6.pdf'}
+for key,name in refs.items():
+    if not (root/name).exists():continue
+    with fitz.open(root/name) as a,fitz.open(stream=results[key],filetype='pdf') as b:
+        assert len(a)==len(b)
+        for p,q in zip(a,b):
+            x,y=[z.get_pixmap(matrix=fitz.Matrix(2,2),colorspace=fitz.csGRAY,alpha=False) for z in (p,q)]
+            assert (x.width,x.height)==(y.width,y.height)
+            diff=ImageChops.difference(Image.frombytes('L',(x.width,x.height),x.samples),Image.frombytes('L',(y.width,y.height),y.samples))
+            count=sum(diff.histogram()[1:]);assert count<200 if key[0]=='meesho' else count==0,(key,p.number,count)
+        print(key,'approved layout comparison PASS')
+# Verify SKU row association with differing quantities in an in-memory test copy.
+with fitz.open(root/samples['amazon']) as d:
+    p=d[1]; p.add_redact_annot(fitz.Rect(387,526,393,540),fill=(1,1,1));p.apply_redactions(images=0,graphics=0);p.insert_text((388.2,536),'3',fontsize=8,fontname='helv');assert [qty for _,qty in amazon_items(p)]==[1,3]
+    with fitz.open() as combined:
+        combined.insert_pdf(d);combined.insert_pdf(d)
+        with fitz.open(stream=process_marketplace(combined.tobytes(),'amazon','crop'),filetype='pdf') as out:assert len(out)==2
+    print('Amazon different Qty and repeated-group bulk PASS')
+assert client.post('/api/process',files={'file':('bad.pdf',b'not a PDF','application/pdf')}).status_code==400
+print('Invalid PDF and disabled AWB modes PASS')

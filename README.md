@@ -1,21 +1,42 @@
-# Label Manager — GitHub / Render ready
+# Label Manager — approved layouts
 
-Standalone FastAPI app, renamed from the previous Snapdeal-only project. Amazon, Flipkart, Meesho and Snapdeal are selectable in both Label Cropper and AWB Paste. No PostgreSQL, no application-managed saved PDFs. This is **not** the original Marketplace Label Manager's source code and does not include its account system, database, Amazon SKU/quantity enhancement, or any proprietary crop rules.
+Standalone FastAPI service for Amazon, Flipkart, Meesho and Snapdeal. It replaces the previous standalone Label Manager package, not the older database-backed website or account system. No PostgreSQL or DATABASE_URL is needed.
 
-## Deploy
-1. Extract the ZIP. Upload its contents (not the ZIP or enclosing folder) into the root of a private GitHub repository named `label-manager`, or update the previous standalone `snapdeal-label-manager` repository. Do not overwrite the unrelated original marketplace project without a backup. Never upload real customer labels or passwords to GitHub.
-2. On Render select New → Web Service, connect the repository and choose Python, main, blank root directory, free instance for testing. If updating the earlier standalone Render service, check these same settings. Build: `pip install -r requirements.txt`. Start: `uvicorn web_app:app --host 0.0.0.0 --port $PORT --workers 1`. Health check: `/health`.
-3. Set `APP_USERNAME=seller` and `APP_PASSWORD` to a long unique password before making the site accessible. Without APP_PASSWORD the app is unauthenticated (local testing only). No DATABASE_URL is required or read by this app. Do not delete any old database or original service. Deploy. Alternatively use New → Blueprint with the included render.yaml, which generates a password; choose one deployment method, not both.
-4. Rename the existing standalone Render service in its settings if desired. Changing the service name does not guarantee the old URL will change or be retained; use the URL shown in the dashboard. GitHub/Render names are subject to availability. If using the original legacy service instead, resolve its migration and data requirements separately.
+## Approved modes
 
-## How to use
-- Choose Label Cropper or AWB Paste, a marketplace and size (4×6 default, original, or A4). Upload a PDF and download the result.
-- Snapdeal: retains the previously tested layout and automatic separate-invoice removal; finds the top courier barcode, not the Snapdeal reference. The approved full-width label and large bottom Code128 AWB are retained. Real sample tested on both modes.
-- Amazon/Flipkart/Meesho: share a conservative general PDF processor. Automatically detects common shipping labels and separate invoice pages based on readable text. Trims exterior white space and scales the selected label without changing its aspect ratio. AWB Paste requires a decoded original Code128 matching explicit AWB/tracking text. If uncertain, it rejects rather than guessing.
-- Advanced options for the three general marketplaces: specify actual shipping-label page numbers (e.g. `1,3,5-7`); optional crop box as left,top,width,height in percentages (e.g. `0,0,100,60` for top 60%); optional exact printed courier AWB or original-page-number:AWB pairs (e.g. `1:ABC123456,3:DEF123456`). A manual AWB must match a barcode decoded from that page; confirm it is the courier AWB, not an order/reference number. Manual crop is applied to all selected pages; group different layouts separately. Always visually inspect crop results. Scanned/ambiguous invoices require manual page selection; some PDFs or barcode formats cannot be processed. Visual cropping is not a secure redaction of hidden PDF content.
-- New vector Code128 barcode is checked digitally at 203 DPI. This is not a physical scanner test. Use actual size / 100% for thermal printing. Test each courier layout, confirm all shipping information and check marketplace invoice requirements before dispatch.
+| Marketplace | Label Cropper | AWB Paste |
+|---|---|---|
+| Amazon | Preserve original 595×842 pt label, append only bold 19pt SKU + Qty above routing boxes, omit separate invoice pages | Disabled |
+| Flipkart | Precisely crop the upper label to its native size, remove the lower invoice and retain original barcodes | Disabled |
+| Meesho | Trim exterior white space, keep label and invoice | 4×6 in, retain label and invoice, medium AWB barcode (85% previous width, 75% previous height) and 15pt bold AWB |
+| Snapdeal | Existing label-only processor; invoice removed | Existing large AWB processor; invoice removed |
 
-## Local test
-Install requirements and optionally httpx (`pip install httpx`), then run `python smoke_test.py` or `python smoke_test.py /path/to/original-snapdeal.pdf` (original PDF not included). `uvicorn web_app:app --host 127.0.0.1 --port 8000` runs locally.
+Amazon supports the supplied invoice table format and label-followed-by-complete-invoice sequence. Image-only labels are associated by page order, not independent order-ID recognition. Verify the order IDs before printing; do not reorder pages. If all SKUs cannot fit in the approved blank strip, it rejects the PDF rather than covering a shipping detail. Unrecognized page layouts, ambiguous AWBs and insufficient barcode space also stop processing instead of returning partially processed orders. Flipkart crops at the actual cut line and preserves native label dimensions. Meesho copies original vector bar patterns and verifies the decoded AWB at 203 DPI. Other formats and physical printer/scanner behavior are not guaranteed.
 
-Test results in development: original Snapdeal sample crop/AWB; synthetic Amazon/Flipkart/Meesho fixtures crop/AWB, manual overrides, ambiguity rejection, combined layout fallback and repeated bulk; health, UI options and invalid input. Actual Amazon/Flipkart/Meesho shipping PDFs were not supplied, so real-layout compatibility is unverified. Local decoder fallback (ZBar) used; Render zxing-cpp dependency, deployment, and physical scanner remain to be tested. Supports Code128 only for AWB, unrotated PDFs, up to 30 MB / 200 input pages. No customer files included. Free Render has resource limits; use smaller batches if necessary.
+## Deploy on GitHub and Render
+
+1. Back up the repository currently connected to your standalone Label Manager service. Create a test branch or private test repository; do not replace the old database-backed app without a backup.
+2. Extract the ZIP, upload its contents to the repository root (including `static/` and `render.yaml`), and commit. Do not upload original customer PDFs or passwords.
+3. On Render, create a Python Web Service connected to this repo/branch, or update the existing **standalone** Label Manager service if it already uses this project. Using the existing service keeps its URL. Set Root Directory blank if files are at repo root.
+4. Build command: `pip install -r requirements.txt`
+5. Start command: `uvicorn web_app:app --host 0.0.0.0 --port $PORT --workers 1`
+6. Health check: `/health`. Set `APP_USERNAME=seller` and `APP_PASSWORD` to a strong private password under Environment. Do not commit credentials. Authentication is optional in code if APP_PASSWORD is blank, so configure it before accepting real customer data. No DATABASE_URL required. Do not delete the old database itself.
+7. Save settings, deploy latest commit, inspect logs and test each mode before shipping. If you use Render Blueprints for a new service, `render.yaml` defines the same commands and a generated password.
+
+## Local run / tests
+
+```
+python -m pip install -r requirements.txt
+python -m uvicorn web_app:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+Open http://127.0.0.1:8000. For regression testing, install `httpx` and keep the four private original PDFs (and optionally approved PDFs) in a separate local directory:
+
+```
+python -m pip install httpx
+python smoke_test.py /path/to/private/sample_folder
+```
+
+Tested locally on all four original PDFs (15 source orders), all six enabled marketplace/mode combinations through the API, with password authentication enabled. Amazon and Flipkart render comparisons matched approved samples pixel-for-pixel. Meesho medium sample matched 10 pages pixel-for-pixel; page 9 differed by 129 pixels in one barcode edge at 144 DPI, with correct barcode decode. All 11 Meesho and the Snapdeal output barcode checks passed at 203 DPI. Amazon quantity extraction also passed an in-memory altered quantity and repeated-group test. The local environment used PyZbar fallback; the production zxing-cpp installation and actual Render deployment have not been tested here. Physically scan a printed sample before dispatch.
+
+Original PDFs and customer details are not included in this repository. Application processes uploads in memory and returns PDF downloads. Review service access settings and deploy privately when processing customer data.
