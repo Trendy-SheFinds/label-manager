@@ -46,11 +46,62 @@ def flipkart(source,out):
         q.apply_redactions(images=2,graphics=1,text=0)
         q.set_cropbox(clip)
 
+def _amazon_sku(description):
+    # Amazon commonly prints ASIN (seller SKU), with an optional pipe.
+    # Some invoice variants explicitly print SKU instead. Preserve the SKU text.
+    candidates=re.findall(r'(?<![A-Z0-9])[A-Z0-9]{10}\s*\(\s*([^()]+?)\s*\)',description,re.I)
+    explicit=re.findall(r'(?im)^\s*(?:Seller\s+)?SKU(?:\s+(?:ID|Code))?\s*[:#]\s*([^\r\n]+)',description)
+    candidates={x.strip() for x in candidates+explicit if x.strip()}
+    require(len(candidates)==1,'Could not uniquely identify Amazon seller SKU in an invoice row.')
+    sku=next(iter(candidates))
+    require(len(sku)<=150 and sku.isascii() and not any(ord(c)<32 for c in sku),'Unsupported or wrapped SKU text; review invoice.')
+    return sku
+
+
 def amazon_items(p):
+    # Use actual table cell geometry, not fixed horizontal offsets from Qty/Net.
+    # Extract the original PDF text from each cell: find_tables.extract() may
+    # separate underscores from their SKU on Amazon invoices.
+    def cell_text(cell):
+        if cell is None: return ''
+        return p.get_text('text',clip=fitz.Rect(cell)).strip()
+    try:
+        tables=p.find_tables(strategy='lines').tables
+    except Exception:
+        tables=[]
+    matches=[]
+    for table in tables:
+        for row_index,row in enumerate(table.rows[:3]):
+            names=[' '.join(cell_text(c).lower().split()).rstrip('.') for c in row.cells]
+            desc=[i for i,n in enumerate(names) if n in ('description','item description','product description','product')]
+            qty=[i for i,n in enumerate(names) if n in ('qty','quantity')]
+            if len(desc)==1 and len(qty)==1:
+                matches.append((table,row_index,desc[0],qty[0]));break
+    if not matches:
+        # Keep support for older invoices with no detectable grid.
+        return _amazon_items_legacy(p)
+    require(len(matches)==1,'Amazon invoice has multiple item tables; review PDF.')
+    table,header,desc_col,qty_col=matches[0]
+    result=[]
+    for row in table.rows[header+1:]:
+        texts=[cell_text(c) for c in row.cells]
+        first=next((t for t in texts if t),'')
+        if re.match(r'(?i)^\s*(?:grand\s+)?total\b',first):break
+        if not any(texts):continue
+        require(len(texts)>max(desc_col,qty_col),'Amazon invoice row is incomplete.')
+        desc,qty=texts[desc_col],texts[qty_col].strip()
+        # No guessing quantities from descriptions, prices or pack sizes.
+        require(bool(re.fullmatch(r'[1-9]\d*',qty)),'Could not uniquely identify Amazon quantity in an invoice row.')
+        result.append((_amazon_sku(desc),int(qty)))
+    require(result,'No Amazon invoice item rows found.')
+    return result
+
+
+def _amazon_items_legacy(p):
     words=p.get_text('words'); headers=[w for w in words if w[4].lower()=='qty']
     t=p.get_text()
     if not headers:
-        require(not re.search(r'\|\s*[A-Z0-9]{10}\s*\(',t),'Amazon invoice has items but no readable Qty column.')
+        require(not re.search(r'(?i)\b[A-Z0-9]{10}\s*\(|\b(?:seller\s+)?sku(?:\s+(?:id|code))?\s*[:#]|\bquantity\b',t),'Amazon invoice has items but no readable Qty column.')
         return []
     require(len(headers)==1,'Amazon invoice Qty column is ambiguous.')
     h=headers[0]; desc=[w for w in words if w[4]=='Description' and abs(w[1]-h[1])<12]; net=[w for w in words if w[4]=='Net' and w[0]>h[0] and abs(w[1]-h[1])<15]
@@ -65,10 +116,9 @@ def amazon_items(p):
         y0=s[1]-4; y1=serials[j+1][1]-4 if j+1<len(serials) else end
         row=[w for w in words if y0<=(w[1]+w[3])/2<y1]
         description=' '.join(w[4] for w in sorted([w for w in row if w[0]>=xdesc-2 and w[0]<xdesc+p.rect.width*.41],key=lambda w:(round(w[1],1),w[0])))
-        sku=re.findall(r'\|\s*[A-Z0-9]{10}\s*\(\s*([^()]+?)\s*\)',description)
+        sku=_amazon_sku(description)
         qty=[w[4] for w in row if xqty0<=(w[0]+w[2])/2<=xqty1 and re.fullmatch(r'[1-9]\d*',w[4])]
-        require(len(sku)==1 and len(qty)==1,'Could not uniquely extract Amazon SKU and Qty from an invoice row.')
-        sku=sku[0].strip(); require(len(sku)<=150 and sku.isascii(),'Unsupported SKU text.')
+        require(len(qty)==1,'Could not uniquely identify Amazon quantity in an invoice row.')
         result.append((sku,int(qty[0])))
     return result
 
@@ -91,7 +141,10 @@ def amazon(source,out):
                 require(n==current['seen']+1 and current['total'] in (None,total),f'Page {i+1}: unexpected invoice page sequence.')
                 current['total']=total
             current['seen']+=1
-            current['items'].extend(amazon_items(p))
+            try:
+                current['items'].extend(amazon_items(p))
+            except SnapdealError as exc:
+                raise SnapdealError(f'Page {i+1}: {exc}') from exc
         else:
             if current: groups.append(current)
             labeltext=t.lower()
